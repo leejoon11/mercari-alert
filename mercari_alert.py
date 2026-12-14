@@ -1,0 +1,217 @@
+"""
+메루카리 신규 매물 → ntfy 푸시 알림
+
+사용법
+  python mercari_alert.py          # 1회 실행 (GitHub Actions용)
+  python mercari_alert.py --loop   # 계속 감시 (PC용, 기본 90초 간격)
+
+환경변수
+  NTFY_TOPIC      (필수) ntfy 토픽 이름. 남이 못 맞히게 길고 랜덤하게!
+  CHECK_INTERVAL  (선택) --loop 간격(초), 기본 90
+"""
+import json
+import os
+import random
+import re
+import sys
+import time
+import urllib.parse
+
+import requests
+
+# ================= 설정 =================
+KEYWORDS = ["タンカースジャケット"]   # 여러 개 가능: ["タンカースジャケット", "タンカース ブルゾン"]
+MAX_PRICE_JPY = 15000               # 13만 원 ≈ 15,000엔 (100엔≈860원 기준, 환율 따라 조정)
+NTFY_TOPIC = os.getenv("NTFY_TOPIC", "")
+NTFY_SERVER = "https://ntfy.sh"
+SEEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen_items.json")
+SEEN_LIMIT = 1000
+CHECK_INTERVAL = int(os.getenv("CHECK_INTERVAL", "90"))
+KRW_PER_JPY = 8.6                   # 원화 환산용 (대략)
+# ========================================
+
+
+def search_url(keyword):
+    return (
+        "https://jp.mercari.com/search"
+        f"?keyword={urllib.parse.quote(keyword)}"
+        f"&price_max={MAX_PRICE_JPY}"
+        "&status=on_sale&sort=created_time&order=desc"
+    )
+
+
+def send_ntfy(title, message, click_url=None, image_url=None, priority=4):
+    if not NTFY_TOPIC:
+        print("[오류] NTFY_TOPIC 환경변수가 없습니다.")
+        return False
+    payload = {"topic": NTFY_TOPIC, "title": title, "message": message,
+               "priority": priority, "tags": ["shopping_cart"]}
+    if click_url:
+        payload["click"] = click_url
+    if image_url:
+        payload["attach"] = image_url
+        payload["filename"] = "item.jpg"
+    try:
+        res = requests.post(NTFY_SERVER, json=payload, timeout=15)
+        res.raise_for_status()
+        return True
+    except Exception as e:
+        print(f"[ntfy 전송 실패] {e}")
+        return False
+
+
+# ---------- 본 매물 기록 (순서 유지 리스트) ----------
+def load_seen():
+    if not os.path.exists(SEEN_FILE):
+        return None
+    try:
+        with open(SEEN_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return list(data) if isinstance(data, list) else None
+    except Exception:
+        return None
+
+
+def save_seen(seen_list):
+    with open(SEEN_FILE, "w", encoding="utf-8") as f:
+        json.dump(seen_list[-SEEN_LIMIT:], f, ensure_ascii=False)
+
+
+# ---------- 가격 파싱 ----------
+def parse_jpy(text):
+    m = re.search(r"[¥￥]\s?([\d,]+)", text or "")
+    if m:
+        return int(m.group(1).replace(",", ""))
+    m = re.search(r"([\d,]+)\s?円", text or "")
+    if m:
+        return int(m.group(1).replace(",", ""))
+    m = re.search(r"KRW\s?([\d,]+)", text or "")   # 한국어로 표시될 때 대비
+    if m:
+        return round(int(m.group(1).replace(",", "")) / KRW_PER_JPY)
+    return None
+
+
+EXTRACT_JS = r"""
+() => {
+  const links = Array.from(document.querySelectorAll('a[href^="/item/m"], a[href^="/shops/product/"]'));
+  const out = []; const added = new Set();
+  for (const a of links) {
+    const href = (a.getAttribute('href') || '').split('?')[0];
+    if (!href || added.has(href)) continue;
+    added.add(href);
+    const id = href.split('/').pop();
+    const img = a.querySelector('img');
+    const alt = img ? (img.getAttribute('alt') || '') : '';
+    const text = (a.innerText || '').replace(/\s+/g, ' ').trim();
+    let thumb = img ? (img.currentSrc || img.src || '') : '';
+    if (href.startsWith('/item/m')) {
+      thumb = 'https://static.mercdn.net/item/detail/orig/photos/' + id + '_1.jpg';
+    }
+    out.push({ id, url: 'https://jp.mercari.com' + href,
+               title: alt.replace(/のサムネイル$/, '').trim() || text || '(제목 없음)',
+               info: text, thumb: thumb.startsWith('http') ? thumb : '' });
+  }
+  return out.slice(0, 40);
+}
+"""
+
+
+def fetch_items(page, keyword):
+    page.goto(search_url(keyword), wait_until="domcontentloaded", timeout=45000)
+    try:
+        page.wait_for_selector('a[href^="/item/m"], a[href^="/shops/product/"]', timeout=20000)
+    except Exception:
+        print(f"[{keyword}] 상품 목록을 불러오지 못했습니다 (지연 또는 차단).")
+        return None
+    time.sleep(2)
+    items = page.evaluate(EXTRACT_JS)
+    for it in items:
+        it["price"] = parse_jpy(it["info"])
+        it["keyword"] = keyword
+    return items
+
+
+def run_once(page):
+    seen = load_seen()
+    first_run = seen is None
+    seen = seen or []
+    seen_set = set(seen)
+
+    all_items, ok = [], False
+    for kw in KEYWORDS:
+        items = fetch_items(page, kw)
+        if items is None:
+            continue
+        ok = True
+        all_items.extend(items)
+    if not ok:
+        return
+
+    if first_run:
+        save_seen([it["id"] for it in all_items])
+        print(f"초기화 완료: 기존 매물 {len(all_items)}개 기록")
+        send_ntfy("메루카리 감시 시작",
+                  f"{', '.join(KEYWORDS)} / {MAX_PRICE_JPY:,}엔 이하 감시 중",
+                  click_url=search_url(KEYWORDS[0]), priority=3)
+        return
+
+    new_items, new_ids = [], set()
+    for it in all_items:
+        if it["id"] in seen_set or it["id"] in new_ids:
+            continue
+        new_ids.add(it["id"])
+        new_items.append(it)
+
+    if not new_items:
+        print(time.strftime("%H:%M:%S"), "신규 매물 없음")
+        return
+
+    print(time.strftime("%H:%M:%S"), f"신규 매물 {len(new_items)}건")
+    for it in reversed(new_items):
+        # URL 필터에 더해 한 번 더 가격 확인 (광고/샵 상품 대비)
+        if it["price"] is not None and it["price"] > MAX_PRICE_JPY:
+            seen.append(it["id"])
+            continue
+        price = f"¥{it['price']:,} (약 {it['price'] * KRW_PER_JPY:,.0f}원)" if it["price"] else "가격 확인 필요"
+        sent = send_ntfy(
+            title=f"🔥 신매물 {price}",
+            message=it["title"],
+            click_url=it["url"],
+            image_url=it["thumb"] or None,
+        )
+        if sent:
+            seen.append(it["id"])
+    save_seen(seen)
+
+
+def main():
+    from playwright.sync_api import sync_playwright
+
+    loop = "--loop" in sys.argv
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(
+            user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+            locale="ja-JP",
+            timezone_id="Asia/Tokyo",
+        )
+        page = context.new_page()
+        while True:
+            try:
+                run_once(page)
+            except Exception as e:
+                print(f"[에러] {e}")
+                try:
+                    page.close()
+                except Exception:
+                    pass
+                page = context.new_page()
+            if not loop:
+                break
+            time.sleep(CHECK_INTERVAL + random.randint(0, 30))
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()
