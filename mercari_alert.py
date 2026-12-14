@@ -20,7 +20,17 @@ import urllib.parse
 import requests
 
 # ================= 설정 =================
-KEYWORDS = ["タンカースジャケット"]   # 여러 개 가능: ["タンカースジャケット", "タンカース ブルゾン"]
+# (검색어, 알림에 붙일 이름, 제목에 꼭 있어야 하는 패턴 또는 None)
+# 메루카리 검색은 느슨해서(MA-1, 'AB10' 같은 품번도 섞임) B-10/B-15는 제목으로 한 번 더 거름
+B10 = r"(?<![A-Za-z0-9])B[-‐－ー\s]?10(?!\d)"
+B15 = r"(?<![A-Za-z0-9])B[-‐－ー\s]?15(?!\d)"
+SEARCHES = [
+    ("タンカースジャケット", "탱커스", None),
+    ("b10フライトジャケット", "B-10", B10),
+    ("B-10 フライトジャケット", "B-10", B10),
+    ("b15フライトジャケット", "B-15", B15),
+    ("B-15 フライトジャケット", "B-15", B15),
+]
 MAX_PRICE_JPY = 15000               # 13만 원 ≈ 15,000엔 (100엔≈860원 기준, 환율 따라 조정)
 NTFY_TOPIC = os.getenv("NTFY_TOPIC", "")
 NTFY_SERVER = "https://ntfy.sh"
@@ -60,21 +70,27 @@ def send_ntfy(title, message, click_url=None, image_url=None, priority=4):
         return False
 
 
-# ---------- 본 매물 기록 (순서 유지 리스트) ----------
+# ---------- 본 매물 기록 ----------
+# 파일 형식: {"ids": [...순서대로...], "inited": [처음 기록을 마친 검색어들]}
 def load_seen():
     if not os.path.exists(SEEN_FILE):
         return None
     try:
         with open(SEEN_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return list(data) if isinstance(data, list) else None
     except Exception:
         return None
+    if isinstance(data, list):  # 예전 형식 (탱커스만 쓰던 때)
+        return {"ids": data, "inited": ["タンカースジャケット"]}
+    if isinstance(data, dict):
+        return {"ids": list(data.get("ids", [])), "inited": list(data.get("inited", []))}
+    return None
 
 
-def save_seen(seen_list):
+def save_seen(state):
+    state["ids"] = state["ids"][-SEEN_LIMIT:]
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
-        json.dump(seen_list[-SEEN_LIMIT:], f, ensure_ascii=False)
+        json.dump(state, f, ensure_ascii=False)
 
 
 # ---------- 가격 파싱 ----------
@@ -132,56 +148,68 @@ def fetch_items(page, keyword):
 
 
 def run_once(page):
-    seen = load_seen()
-    first_run = seen is None
-    seen = seen or []
-    seen_set = set(seen)
+    state = load_seen()
+    first_run = state is None
+    state = state or {"ids": [], "inited": []}
+    seen_set = set(state["ids"])
+    inited = set(state["inited"])
 
-    all_items, ok = [], False
-    for kw in KEYWORDS:
-        items = fetch_items(page, kw)
+    new_items, new_ids, newly_inited, ok = [], set(), [], False
+    for query, label, must in SEARCHES:
+        items = fetch_items(page, query)
         if items is None:
             continue
         ok = True
-        all_items.extend(items)
+        if must:
+            items = [it for it in items if re.search(must, it["title"], re.I)]
+        for it in items:
+            it["label"] = label
+        if query not in inited:
+            # 처음 보는 검색어: 지금 있는 매물은 알림 없이 기록만
+            for it in items:
+                if it["id"] not in seen_set:
+                    state["ids"].append(it["id"])
+                    seen_set.add(it["id"])
+            newly_inited.append((query, label, len(items)))
+            inited.add(query)
+            continue
+        for it in items:
+            if it["id"] in seen_set or it["id"] in new_ids:
+                continue
+            new_ids.add(it["id"])
+            new_items.append(it)
     if not ok:
         return
+    state["inited"] = sorted(inited)
 
-    if first_run:
-        save_seen([it["id"] for it in all_items])
-        print(f"초기화 완료: 기존 매물 {len(all_items)}개 기록")
-        send_ntfy("메루카리 감시 시작",
-                  f"{', '.join(KEYWORDS)} / {MAX_PRICE_JPY:,}엔 이하 감시 중",
-                  click_url=search_url(KEYWORDS[0]), priority=3)
-        return
-
-    new_items, new_ids = [], set()
-    for it in all_items:
-        if it["id"] in seen_set or it["id"] in new_ids:
-            continue
-        new_ids.add(it["id"])
-        new_items.append(it)
+    if newly_inited:
+        labels = sorted({lb for _, lb, _ in newly_inited})
+        print("새 검색어 기록:", ", ".join(f"{q}({n}개)" for q, _, n in newly_inited))
+        send_ntfy("메루카리 감시 시작" if first_run else "메루카리 감시 추가",
+                  f"{', '.join(labels)} / {MAX_PRICE_JPY:,}엔 이하 감시 중",
+                  click_url=search_url(newly_inited[0][0]), priority=3)
 
     if not new_items:
         print(time.strftime("%H:%M:%S"), "신규 매물 없음")
+        save_seen(state)
         return
 
     print(time.strftime("%H:%M:%S"), f"신규 매물 {len(new_items)}건")
     for it in reversed(new_items):
         # URL 필터에 더해 한 번 더 가격 확인 (광고/샵 상품 대비)
         if it["price"] is not None and it["price"] > MAX_PRICE_JPY:
-            seen.append(it["id"])
+            state["ids"].append(it["id"])
             continue
         price = f"¥{it['price']:,} (약 {it['price'] * KRW_PER_JPY:,.0f}원)" if it["price"] else "가격 확인 필요"
         sent = send_ntfy(
-            title=f"🔥 신매물 {price}",
+            title=f"🔥 [{it['label']}] {price}",
             message=it["title"],
             click_url=it["url"],
             image_url=it["thumb"] or None,
         )
         if sent:
-            seen.append(it["id"])
-    save_seen(seen)
+            state["ids"].append(it["id"])
+    save_seen(state)
 
 
 def main():
