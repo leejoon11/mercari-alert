@@ -38,6 +38,7 @@ SEEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen_items
 SEEN_LIMIT = 1000
 CHECK_INTERVAL = int(os.getenv("CHECK_INTERVAL", "90"))
 KRW_PER_JPY = 8.6                   # 원화 환산용 (대략)
+MAX_ALERTS_PER_RUN = 5              # 한 번에 개별 알림 최대 개수 (넘으면 요약 1개)
 # ========================================
 
 
@@ -140,6 +141,10 @@ def fetch_items(page, keyword):
         print(f"[{keyword}] 상품 목록을 불러오지 못했습니다 (지연 또는 차단).")
         return None
     time.sleep(2)
+    # 아래로 몇 번 내려서 매번 같은 개수(최대 40개)가 로딩되게 함
+    for _ in range(4):
+        page.mouse.wheel(0, 2500)
+        time.sleep(0.8)
     items = page.evaluate(EXTRACT_JS)
     for it in items:
         it["price"] = parse_jpy(it["info"])
@@ -173,8 +178,15 @@ def run_once(page):
             newly_inited.append((query, label, len(items)))
             inited.add(query)
             continue
-        for it in items:
+        # 최신순 정렬이라, 이미 본 매물 중 가장 위에 있는 것보다 '위'에 있는 것만 진짜 새 매물.
+        # 그 아래에 있는데 기록에 없는 건 예전에 로딩이 덜 돼서 못 본 옛날 매물 → 조용히 기록만.
+        first_seen = next((i for i, it in enumerate(items) if it["id"] in seen_set), None)
+        for idx, it in enumerate(items):
             if it["id"] in seen_set or it["id"] in new_ids:
+                continue
+            if first_seen is not None and idx > first_seen:
+                state["ids"].append(it["id"])
+                seen_set.add(it["id"])
                 continue
             new_ids.add(it["id"])
             new_items.append(it)
@@ -195,11 +207,23 @@ def run_once(page):
         return
 
     print(time.strftime("%H:%M:%S"), f"신규 매물 {len(new_items)}건")
-    for it in reversed(new_items):
-        # URL 필터에 더해 한 번 더 가격 확인 (광고/샵 상품 대비)
+    # URL 필터에 더해 한 번 더 가격 확인 (광고/샵 상품 대비)
+    alerts = []
+    for it in new_items:
         if it["price"] is not None and it["price"] > MAX_PRICE_JPY:
             state["ids"].append(it["id"])
-            continue
+        else:
+            alerts.append(it)
+    # 한꺼번에 너무 많으면 최신 몇 개만 개별 알림, 나머지는 요약 1개
+    extra = alerts[MAX_ALERTS_PER_RUN:]
+    alerts = alerts[:MAX_ALERTS_PER_RUN]
+    if extra:
+        labels = sorted({it["label"] for it in extra})
+        if send_ntfy(f"📦 신매물 {len(extra)}건 더", f"{', '.join(labels)} — 메루카리에서 확인하세요",
+                     click_url=search_url(extra[0]["keyword"]), priority=3):
+            for it in extra:
+                state["ids"].append(it["id"])
+    for it in reversed(alerts):
         price = f"¥{it['price']:,} (약 {it['price'] * KRW_PER_JPY:,.0f}원)" if it["price"] else "가격 확인 필요"
         sent = send_ntfy(
             title=f"🔥 [{it['label']}] {price}",
@@ -224,6 +248,11 @@ def main():
             locale="ja-JP",
             timezone_id="Asia/Tokyo",
         )
+        # 가격을 엔화로 보이게 (서버 위치에 따라 KRW/USD로 바뀌는 것 방지)
+        context.add_cookies([
+            {"name": "country_code", "value": "JP", "domain": ".mercari.com", "path": "/"},
+            {"name": "country_code", "value": "JP", "domain": "jp.mercari.com", "path": "/"},
+        ])
         page = context.new_page()
         while True:
             try:
