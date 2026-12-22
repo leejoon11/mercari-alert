@@ -1,0 +1,40 @@
+name: taobao-alert
+
+on:
+  schedule:
+    - cron: "17,47 * * * *"   # 30분마다 (GitHub 사정으로 늦어질 수 있음)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: taobao-alert
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install requests
+
+      - name: Check Taobao
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: python taobao_alert.py
+
+      - name: Save state
+        if: always()
+        run: |
+          git config user.name "taobao-bot"
+          git config user.email "bot@users.noreply.github.com"
+          [ -f taobao_state.json ] || exit 0
+          git add taobao_state.json
+          git diff --cached --quiet || (git commit -m "update taobao state" && git pull --rebase -q && git push)
