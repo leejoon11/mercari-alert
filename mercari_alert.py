@@ -25,6 +25,9 @@ import requests
 B10 = r"(?<![A-Za-z0-9])B[-‐－ー\s]?10(?!\d)"
 B15 = r"(?<![A-Za-z0-9])B[-‐－ー\s]?15(?!\d)"
 N1 = r"(?<![A-Za-z0-9])N[-‐－ー\s]?1(?![\dA-Za-z])"
+# 알파 다운 MA-1: 제목에 알파 + MA-1 + 다운이 모두 있거나, 다운 모델 품번(TA1686/TA1727)이 있는 것만
+ALPHA_DOWN = (r"(?=.*(?:ALPHA|アルファ))(?=.*MA[-‐－ー\s]?1(?!\d))(?=.*(?:ダウン|DOWN))"
+              r"|TA[-‐－ー\s]?(?:1686|1727)")
 SEARCHES = [
     ("タンカースジャケット", "탱커스", None),
     ("b10フライトジャケット", "B-10", B10),
@@ -33,8 +36,10 @@ SEARCHES = [
     ("B-15 フライトジャケット", "B-15", B15),
     ("N-1 デッキジャケット", "N-1", N1),
     ("N1デッキジャケット", "N-1", N1),
+    ("ALPHA MA-1 ダウンジャケット", "알파 다운 MA-1", ALPHA_DOWN),
 ]
 MAX_PRICE_JPY = 15000               # 13만 원 ≈ 15,000엔 (100엔≈860원 기준, 환율 따라 조정)
+PRICE_CAPS = {"ALPHA MA-1 ダウンジャケット": 14000}   # 검색어별 상한 (없으면 MAX_PRICE_JPY)
 NTFY_TOPIC = os.getenv("NTFY_TOPIC", "")
 NTFY_SERVER = "https://ntfy.sh"
 SEEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen_items.json")
@@ -45,11 +50,15 @@ MAX_ALERTS_PER_RUN = 5              # 한 번에 개별 알림 최대 개수 (�
 # ========================================
 
 
+def price_cap(keyword):
+    return PRICE_CAPS.get(keyword, MAX_PRICE_JPY)
+
+
 def search_url(keyword):
     return (
         "https://jp.mercari.com/search"
         f"?keyword={urllib.parse.quote(keyword)}"
-        f"&price_max={MAX_PRICE_JPY}"
+        f"&price_max={price_cap(keyword)}"
         "&status=on_sale&sort=created_time&order=desc"
     )
 
@@ -201,7 +210,7 @@ def run_once(page):
         labels = sorted({lb for _, lb, _ in newly_inited})
         print("새 검색어 기록:", ", ".join(f"{q}({n}개)" for q, _, n in newly_inited))
         send_ntfy("메루카리 감시 시작" if first_run else "메루카리 감시 추가",
-                  f"{', '.join(labels)} / {MAX_PRICE_JPY:,}엔 이하 감시 중",
+                  f"{', '.join(labels)} / {price_cap(newly_inited[0][0]):,}엔 이하 감시 중",
                   click_url=search_url(newly_inited[0][0]), priority=3)
 
     if not new_items:
@@ -213,7 +222,7 @@ def run_once(page):
     # URL 필터에 더해 한 번 더 가격 확인 (광고/샵 상품 대비)
     alerts = []
     for it in new_items:
-        if it["price"] is not None and it["price"] > MAX_PRICE_JPY:
+        if it["price"] is not None and it["price"] > price_cap(it["keyword"]):
             state["ids"].append(it["id"])
         else:
             alerts.append(it)
