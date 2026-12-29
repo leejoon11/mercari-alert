@@ -39,7 +39,7 @@ SEARCHES = [
     ("ALPHA MA-1 ダウンジャケット", "알파 다운 MA-1", ALPHA_DOWN),
 ]
 MAX_PRICE_JPY = 15000               # 13만 원 ≈ 15,000엔 (100엔≈860원 기준, 환율 따라 조정)
-PRICE_CAPS = {"ALPHA MA-1 ダウンジャケット": 14000}   # 검색어별 상한 (없으면 MAX_PRICE_JPY)
+PRICE_CAPS = {"ALPHA MA-1 ダウンジャケット": 24000}   # 검색어별 상한 (없으면 MAX_PRICE_JPY)
 NTFY_TOPIC = os.getenv("NTFY_TOPIC", "")
 NTFY_SERVER = "https://ntfy.sh"
 SEEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen_items.json")
