@@ -28,9 +28,9 @@ N1 = r"(?<![A-Za-z0-9])N[-‐－ー\s]?1(?![\dA-Za-z])"
 # 알파 다운 MA-1: 제목에 알파 + MA-1 + 다운이 모두 있거나, 다운 모델 품번(TA1686/TA1727)이 있는 것만
 ALPHA_DOWN = (r"(?=.*(?:ALPHA|アルファ))(?=.*MA[-‐－ー\s]?1(?!\d))(?=.*(?:ダウン|DOWN))"
               r"|TA[-‐－ー\s]?(?:1686|1727)")
-# 슈탐바움 MA-1: 제목에 브랜드 + MA-1(또는 봄버/플라이트)이 있고, L-2 계열은 제외
-STAMM_MA1 = (r"(?!.*L[-‐－ー\s]?2)(?=.*(?:STAMM?BAUM|シュタンバ[ウー]ム|スタンバ[ウー]ム))"
-             r"(?=.*(?:MA[-‐－ー\s]?1(?!\d)|ボンバー|フライト|ダウンブルゾン))")
+# 슈탐바움: 제목에 브랜드가 있고 L-2 계열이 아닌 것 → MA-1(GUM-A1)인지는 상세페이지에서 확인
+STAMM = r"(?!.*L[-‐－ー\s]?2)(?=.*(?:STAMM?BAUM|シュタンバ[ウー]ム|スタンバ[ウー]ム))"
+STAMM_MA1 = r"MA[-‐－ー\s]?1(?!\d)|GUM[-‐－ー\s]*A[-‐－ー\s]?1(?!\d)|ボンバー|フライト"
 SEARCHES = [
     ("タンカースジャケット", "탱커스", None),
     ("b10フライトジャケット", "B-10", B10),
@@ -41,25 +41,27 @@ SEARCHES = [
     ("N1デッキジャケット", "N-1", N1),
     ("TA1727", "알파 TA1727", None),
     ("ALPHA MA-1 ダウンジャケット", "알파 다운 MA-1", ALPHA_DOWN),
-    ("STAMMBAUM MA-1", "슈탐바움 MA-1", STAMM_MA1),
-    ("シュタンバーム MA-1", "슈탐바움 MA-1", STAMM_MA1),
-    ("シュタンバウム MA-1", "슈탐바움 MA-1", STAMM_MA1),
+    ("STAMMBAUM MA-1", "슈탐바움 MA-1", STAMM),
+    ("STAMMBAUM ダウンジャケット", "슈탐바움 MA-1", STAMM),
+    ("シュタンバーム MA-1", "슈탐바움 MA-1", STAMM),
+    ("シュタンバーム ダウンジャケット", "슈탐바움 MA-1", STAMM),
+    ("シュタンバウム MA-1", "슈탐바움 MA-1", STAMM),
+    ("シュタンバウム ダウンジャケット", "슈탐바움 MA-1", STAMM),
 ]
 # 상세페이지까지 열어서 확인하는 검색어
-#   must     : 제목+설명에 꼭 있어야 하는 패턴
-#   bad_size : 이 사이즈면 알림 안 함 (사이즈가 안 적혀 있으면 알림은 보냄)
-SMALL = r"(?:XXS|XS|SS|S)(?![A-Za-z])"
-STAMM_RULE = {"must": None, "bad_size": SMALL}
+#   must         : 제목+설명+카테고리에 꼭 있어야 하는 패턴
+#   bad_size     : 이 사이즈면 알림 안 함 (사이즈가 안 적혀 있으면 어깨 실측으로 판단)
+#   min_shoulder : 사이즈가 없거나 여성용일 때 필요한 최소 어깨(cm)
+# 슈탐바움 GUM-A1 실측(어깨/가슴/총장/소매): M 43/55/61.5/60.5, L 45.5/58/62/64 → L 이상만
+STAMM_RULE = {"must": STAMM_MA1, "bad_size": r"(?:XXS|XS|SS|S|M|FREE)(?![A-Za-z])",
+              "min_shoulder": 45}
 DETAIL = {
     "TA1727": {"must": r"TA\s?[-‐－ー]?\s?1727", "bad_size": None},
-    "STAMMBAUM MA-1": STAMM_RULE,
-    "シュタンバーム MA-1": STAMM_RULE,
-    "シュタンバウム MA-1": STAMM_RULE,
 }
+DETAIL.update({q: STAMM_RULE for q, label, _ in SEARCHES if label == "슈탐바움 MA-1"})
 MAX_PRICE_JPY = 15000               # 13만 원 ≈ 15,000엔 (100엔≈860원 기준, 환율 따라 조정)
 PRICE_CAPS = {"ALPHA MA-1 ダウンジャケット": 24000, "TA1727": 20000,
-              "STAMMBAUM MA-1": 24000, "シュタンバーム MA-1": 24000,
-              "シュタンバウム MA-1": 24000}   # 검색어별 상한 (없으면 MAX_PRICE_JPY)
+              **{q: 24000 for q, label, _ in SEARCHES if label == "슈탐바움 MA-1"}}   # 검색어별 상한 (없으면 MAX_PRICE_JPY)
 NTFY_TOPIC = os.getenv("NTFY_TOPIC", "")
 NTFY_SERVER = "https://ntfy.sh"
 SEEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen_items.json")
@@ -200,7 +202,10 @@ def parse_detail(title, text):
     # 카테고리 이름 'ダウンジャケット'은 빼고 판단
     body = body.split("商品の情報", 1)[0]
     down = bool(re.search(r"ダウン(?!ロード)|グース|羽毛|羽根|(?<![A-Za-z])DOWN(?![A-Za-z])", body, re.I))
-    return {"size": size, "down": down, "body": body}
+    m = re.search(r"肩(?:幅|巾|はば)[^\d\n]{0,8}\n?\s*(\d{2}(?:\.\d)?)", body)
+    shoulder = float(m.group(1)) if m else None
+    return {"size": size, "down": down, "all": title + "\n" + text,
+            "shoulder": shoulder, "ladies": "レディース" in text.split("商品の説明", 1)[0]}
 
 
 def check_detail(page, it, rule):
@@ -216,11 +221,19 @@ def check_detail(page, it, rule):
         print(f"[상세 확인 실패] {it['id']} {str(e)[:80]}")
         return True, "상세 확인 실패 — 직접 확인하세요"
     d = parse_detail(it["title"], text)
-    if rule["must"] and not re.search(rule["must"], d["body"], re.I):
-        return False, "품번 없음"
+    if rule["must"] and not re.search(rule["must"], d["all"], re.I):
+        return False, "찾는 모델 아님"
     if rule["bad_size"] and re.match(rule["bad_size"], d["size"], re.I):
         return False, f"작은 사이즈({d['size']})"
-    return True, f"사이즈 {d['size'] or '표기 없음'} · 다운 {'표기 있음' if d['down'] else '표기 없음'}"
+    low = rule.get("min_shoulder")
+    if low and d["shoulder"] and d["shoulder"] < low and (d["ladies"] or not d["size"]):
+        return False, f"어깨 {d['shoulder']:g}cm로 작음"
+    if low and d["ladies"] and not d["shoulder"]:
+        return False, "여성용"
+    note = f"사이즈 {d['size'] or '표기 없음'} · 다운 {'표기 있음' if d['down'] else '표기 없음'}"
+    if d["shoulder"]:
+        note += f" · 어깨 {d['shoulder']:g}cm"
+    return True, note
 
 
 def run_once(page):
