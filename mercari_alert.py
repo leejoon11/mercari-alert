@@ -31,6 +31,8 @@ ALPHA_DOWN = (r"(?=.*(?:ALPHA|アルファ))(?=.*MA[-‐－ー\s]?1(?!\d))(?=.*(
 # 슈탐바움: 제목에 브랜드가 있고 L-2 계열이 아닌 것 → MA-1(GUM-A1)인지는 상세페이지에서 확인
 STAMM = r"(?!.*L[-‐－ー\s]?2)(?=.*(?:STAMM?BAUM|シュタンバ[ウー]ム|スタンバ[ウー]ム))"
 STAMM_MA1 = r"MA[-‐－ー\s]?1(?!\d)|GUM[-‐－ー\s]*A[-‐－ー\s]?1(?!\d)|ボンバー|フライト"
+# 알파×문로이드 별주 다운 MA-1(TA0510-9059, 덕다운 240g)
+MOON = r"MOONLOID|ムーンロイド|TA[-‐－ー\s]?0510|ALPHA|アルファ"
 SEARCHES = [
     ("タンカースジャケット", "탱커스", None),
     ("b10フライトジャケット", "B-10", B10),
@@ -47,6 +49,9 @@ SEARCHES = [
     ("シュタンバーム ダウンジャケット", "슈탐바움 MA-1", STAMM),
     ("シュタンバウム MA-1", "슈탐바움 MA-1", STAMM),
     ("シュタンバウム ダウンジャケット", "슈탐바움 MA-1", STAMM),
+    ("TA0510-9059", "알파×문로이드 다운 MA-1", MOON),
+    ("MOONLOID ALPHA MA-1", "알파×문로이드 다운 MA-1", MOON),
+    ("ムーンロイド アルファ MA-1", "알파×문로이드 다운 MA-1", MOON),
 ]
 # 상세페이지까지 열어서 확인하는 검색어
 #   must         : 제목+설명+카테고리에 꼭 있어야 하는 패턴
@@ -59,9 +64,16 @@ DETAIL = {
     "TA1727": {"must": r"TA\s?[-‐－ー]?\s?1727", "bad_size": None},
 }
 DETAIL.update({q: STAMM_RULE for q, label, _ in SEARCHES if label == "슈탐바움 MA-1"})
+# 문로이드 별주: 브랜드 둘 다(또는 품번) + MA-1, M·L만 (사이즈 안 적힌 건 알림)
+MOON_RULE = {"must": (r"TA\s?[-‐－ー]?\s?0510"
+                      r"|^(?=[\s\S]*(?:MOONLOID|ムーンロイド))(?=[\s\S]*(?:ALPHA|アルファ))"
+                      r"(?=[\s\S]*MA[-‐－ー\s]?1(?!\d))"),
+             "bad_size": r"(?:XXS|XS|SS|S|XXL|XL|LL|[2-5]L|[34]XL)(?![A-Za-z])"}
+DETAIL.update({q: MOON_RULE for q, label, _ in SEARCHES if label == "알파×문로이드 다운 MA-1"})
 MAX_PRICE_JPY = 15000               # 13만 원 ≈ 15,000엔 (100엔≈860원 기준, 환율 따라 조정)
 PRICE_CAPS = {"ALPHA MA-1 ダウンジャケット": 24000, "TA1727": 20000,
-              **{q: 24000 for q, label, _ in SEARCHES if label == "슈탐바움 MA-1"}}   # 검색어별 상한 (없으면 MAX_PRICE_JPY)
+              **{q: 24000 for q, label, _ in SEARCHES if label == "슈탐바움 MA-1"},
+              **{q: 33000 for q, label, _ in SEARCHES if label == "알파×문로이드 다운 MA-1"}}   # 검색어별 상한 (없으면 MAX_PRICE_JPY)
 NTFY_TOPIC = os.getenv("NTFY_TOPIC", "")
 NTFY_SERVER = "https://ntfy.sh"
 SEEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen_items.json")
